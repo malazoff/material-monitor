@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Watch surplus/recycling marketplaces for rolls of film, paper, cardboard, tape, foil, adhesives
-and send new matching ads to Telegram. Run every 15 min (GitHub Actions or cron).
+and send new matching ads to Telegram. Run every 2 hours (GitHub Actions or cron).
 
   python3 monitor.py            # normal run (reads .env next to this file)
   python3 monitor.py --selftest # check matching logic, no network
@@ -13,9 +13,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DB = os.path.join(HERE, "seen.db")
 
 # ---------------------------------------------------------------- search terms
-KA_TERMS = ["folienrollen", "stretchfolie", "restposten folie", "pe folie rolle", "schrumpffolie",
-            "papierrollen", "kraftpapier rolle", "klebeband restposten", "klebeband palette",
-            "masking tape", "kartonagen restposten", "wellpappe rolle", "aluminiumfolie rolle", "klebstoff restposten"]
+# Wholesale buyer: every search pairs a material with a surplus word (Restposten, B-Ware, Überproduktion...).
+KA_TERMS = ["folie restposten", "folienrollen b-ware", "folie überproduktion", "stretchfolie palette", "pe folie lagerbestand",
+            "klebeband restposten", "klebeband palette", "klebeband b-ware", "masking tape restposten",
+            "papierrollen restposten", "kraftpapier restposten", "papier überproduktion",
+            "karton restposten", "kartonagen palette", "aluminiumfolie restposten", "klebstoff restposten",
+            "produktionsreste folie", "jumborolle"]
 SHOP_TERMS = ["folie", "klebeband", "papierrolle", "karton", "stretchfolie", "aluminiumfolie", "klebstoff"]
 AUCTION_TERMS = ["folie", "film", "klebeband", "papierrolle", "karton", "verpackungsmaterial"]
 
@@ -24,7 +27,8 @@ def ka(t): return f"https://www.kleinanzeigen.de/s-{t.replace(' ', '-')}/k0"
 
 
 # ---------------------------------------------------------------- sites
-# item: regex an ad URL must match (cuts menu/footer links). bulk: also require a surplus word (Kleinanzeigen: private ads).
+# item: regex an ad URL must match (cuts menu/footer links). bulk: also require a surplus word or big quantity
+# (all sites except the B2B recycling boards EUWID/CYRKL/Recybase, where every offer is in tonnes).
 # login: optional; credentials come from .env as <NAME>_USER / <NAME>_PASS (NAME = site name, upper, non-letters -> _).
 # shortcut: generic link scraping, not per-site parsers; if a site logs "0 ads", fix its URL/item regex or write a parser.
 # EUWID search is an AJAX POST; offerType 2 = Angebot only (never Gesuch).
@@ -46,19 +50,19 @@ SITES = [
     {"name": "CYRKL", "item": r"/materials/[0-9a-f-]{36}", "js": True,
      "urls": ["https://www.cyrkl.com/de/marketplace"]},  # marketplace = offers; Gesuche live on /demands
     {"name": "Recybase", "item": r"_rb\d+", "urls": ["https://plasticker.de/recybase/listaog.php?aog=A"]},  # aog=A: Angebote
-    {"name": "materialrest24", "urls": ["https://www.materialrest24.de/"]},
-    {"name": "Restposten24", "item": r"/\d{6,}\?searchtag=", "title_only": True, "js": True,
+    {"name": "materialrest24", "bulk": True, "urls": ["https://www.materialrest24.de/"]},
+    {"name": "Restposten24", "item": r"/\d{6,}\?searchtag=", "title_only": True, "js": True, "bulk": True,
      "urls": [f"https://www.restposten24.de/global/articlesearch.html?search={t}" for t in SHOP_TERMS]},
-    {"name": "Restposten.de", "item": r"/p/", "urls": [f"https://www.restposten.de/suche-{t}.html" for t in SHOP_TERMS],
+    {"name": "Restposten.de", "item": r"/p/", "bulk": True, "urls": [f"https://www.restposten.de/suche-{t}.html" for t in SHOP_TERMS],
      "login": {"url": "https://www.restposten.de/login.php"}},  # check login URL
-    {"name": "Troostwijk", "item": r"/l/", "js": True,
+    {"name": "Troostwijk", "item": r"/l/", "js": True, "bulk": True,
      "urls": [f"https://www.troostwijkauctions.com/de/search?searchTerm={t}" for t in AUCTION_TERMS]},
-    {"name": "Surplex", "item": r"/l/", "js": True,
+    {"name": "Surplex", "item": r"/l/", "js": True, "bulk": True,
      "urls": [f"https://www.surplex.com/de/search?searchTerm={t}" for t in AUCTION_TERMS]},
-    {"name": "Vavato", "item": r"/l/", "js": True,
+    {"name": "Vavato", "item": r"/l/", "js": True, "bulk": True,
      "urls": [f"https://www.vavato.com/en/search?searchTerm={t}" for t in AUCTION_TERMS]},
     # Insolvency/industrial auctions: newest positions list; keyword filter picks the packaging lots.
-    {"name": "NetBid", "item": r"/positions/\d+", "urls": ["https://www.netbid.com/en/positions"]},
+    {"name": "NetBid", "bulk": True, "item": r"/positions/\d+", "urls": ["https://www.netbid.com/en/positions"]},
     # Factory outlet / Restposten pages, e.g.:
     # {"name": "Fabrik XY", "urls": ["https://www.example-werk.de/restposten"]},
 ]
@@ -74,9 +78,15 @@ KEYWORDS = [
     "klebstoff", "kleber", "hotmelt", "schmelzkleber", "leim",
     "jumborolle", "jumbo rolle", "mutterrolle", "großrolle", "grossrolle",
 ]
-BULK = ["restposten", "b-ware", "c-ware", "überproduktion", "ueberproduktion", "lagerbestand", "lagerüberhang",
-        "lagerauflösung", "lagerräumung", "produktionsrest", "aussortiert", "charge", "posten", "palette",
-        "großmenge", "grossmenge", "konvolut", "sonderposten", "gewerbe", "rollen", "karton à", "insolvenz"]
+# Surplus / wholesale signal: one of these words, or a big quantity (BULK_QTY).
+BULK = ["restposten", "restbestand", "restmenge", "b-ware", "c-ware", "2. wahl", "zweite wahl", "fehlproduktion", "ausschuss",
+        "überproduktion", "ueberproduktion", "überschuss", "überschüsse", "ueberschuss", "lagerbestand", "lagerbestände",
+        "überhang", "ueberhang", "lagerauflösung", "lagerräumung", "produktionsrest", "aussortiert", "charge",
+        "posten", "palette", "großmenge", "grossmenge", "großhandel", "wiederverkäufer", "konvolut", "insolvenz",
+        "jumbo", "mutterrolle", "surplus", "overstock", "stock lot", "excess"]
+# (17x) lots, 50+ rolls/cartons, any pallets/tonnes, 100+ pieces/kg/m².
+BULK_QTY = re.compile(r"\(\d+\s?x\)|\b([5-9]\d|\d{3,})[.\d]*\s?(rollen|kartons?)\b|\b\d+[.,\d]*\s?(paletten|tonnen?|t)\b"
+                      r"|\b\d{3,}[.\d]*\s?(x|stück|stk|kg|m²|qm)\b", re.I)
 EXCLUDE = ["suche ", "gesucht", "gesuch", "aufkleber", "tapete", "toilettenpapier", "fotopapier", "portfolio",
            "vakuumierer", "laminiergerät", "displayfolie", "panzerglas", "tönungsfolie", "handy"]
 
@@ -99,10 +109,16 @@ def load_env():
 def slug(name): return re.sub(r"[^A-Z0-9]+", "_", name.upper()).strip("_")
 
 
-def matches(text, bulk=False):
+def is_bulk(text):
+    t = text.lower()
+    return any(b in t for b in BULK) or bool(BULK_QTY.search(t))
+
+
+def matches(text, bulk=False, bulk_text=None):
+    """Material keyword in text, no wanted-ad words; with bulk also a surplus/quantity signal (in bulk_text or text)."""
     t = text.lower()
     return (any(k in t for k in KEYWORDS) and not any(x in t for x in EXCLUDE)
-            and (not bulk or any(b in t for b in BULK)))
+            and (not bulk or is_bulk(bulk_text or text)))
 
 
 def find_price(text):
@@ -234,7 +250,8 @@ def run():
                 ads = new = 0
                 for ad_url, title, text in extract(url, body, site.get("item")):
                     ads += 1
-                    if not matches(title if site.get("title_only") else title + " " + text, site.get("bulk")):
+                    full = title + " " + text
+                    if not matches(title if site.get("title_only") else full, site.get("bulk"), full):
                         continue
                     if db.execute("SELECT 1 FROM seen WHERE url=?", (ad_url,)).fetchone():
                         continue
@@ -271,6 +288,10 @@ def selftest():
     got = list(extract("https://www.kleinanzeigen.de/s-folie/k0", page, r"/s-anzeige/"))
     assert len(got) == 1 and got[0][0].endswith("/123") and find_price(got[0][2]) == "45 €", got
     assert not matches("Gesuch: Stretchfolie Restposten")
+    assert matches("Maschinen-Dehnfilm Stretchfolie (352x)", bulk=True)
+    assert matches("PP Klebeband 48mm, 120 Rollen", bulk=True)
+    assert not matches("Klebeband 10 Rollen", bulk=True)             # not wholesale
+    assert matches("Stretchfolie", bulk=True, bulk_text="Stretchfolie Lagerüberhang 3 Paletten")
     euwid = ('<div class="company" data-href="/recyclingboerse/angebot/kunststoff/ldpe-folie-1815/"><div class="title">'
              'LDPE-Folie in Ballen</div><a href="#">Merken</a> Angebot</div>')
     got = list(extract("https://www.euwid-recycling.de/recyclingboerse/", euwid, r"/recyclingboerse/angebot/"))

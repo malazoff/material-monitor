@@ -132,7 +132,7 @@ def extract(page_url, body, item=None):
     soup = BeautifulSoup(body, "html.parser")
     host = urlparse(page_url).netloc
     for a in soup.select("a[href], [data-href]"):  # data-href: clickable cards (EUWID)
-        url = urldefrag(urljoin(page_url, a.get("href") or a["data-href"]))[0]
+        url = urldefrag(urljoin(page_url, a.get("href") or a.get("data-href") or ""))[0]  # <a href=""> exists
         if urlparse(url).netloc != host or url.rstrip("/") == page_url.rstrip("/"):
             continue
         if item:
@@ -288,6 +288,7 @@ def selftest():
     got = list(extract("https://www.kleinanzeigen.de/s-folie/k0", page, r"/s-anzeige/"))
     assert len(got) == 1 and got[0][0].endswith("/123") and find_price(got[0][2]) == "45 €", got
     assert not matches("Gesuch: Stretchfolie Restposten")
+    assert list(extract("https://x.de/", '<a href="" data-href="">x</a>')) == []
     assert matches("Maschinen-Dehnfilm Stretchfolie (352x)", bulk=True)
     assert matches("PP Klebeband 48mm, 120 Rollen", bulk=True)
     assert not matches("Klebeband 10 Rollen", bulk=True)             # not wholesale

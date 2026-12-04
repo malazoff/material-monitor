@@ -39,7 +39,7 @@ jobs:
       - name: Check sites
         run: python monitor.py
         env:
-          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_TOKEN: ${{ secrets.ALAKRAA_TRADE_BOT }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
 
       - uses: actions/cache/save@v4

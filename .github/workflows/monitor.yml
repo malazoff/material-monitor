@@ -1,0 +1,57 @@
+name: monitor
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"   # every 15 min (UTC); GitHub may start runs a few minutes late
+    - cron: "17 3 * * 1"     # weekly: also keeps the schedule alive (GitHub pauses it after 60 days without commits)
+  workflow_dispatch:          # "Run workflow" button for manual tests
+
+concurrency:
+  group: monitor
+  cancel-in-progress: false   # never two runs at once (they'd share seen.db)
+
+permissions:
+  contents: write             # only for the weekly keepalive commit
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          pip install playwright beautifulsoup4
+          python -m playwright install --with-deps chromium
+
+      # seen.db (ads already sent) lives in the Actions cache, not in the repo
+      - uses: actions/cache/restore@v4
+        with:
+          path: seen.db
+          key: seen-${{ github.run_id }}
+          restore-keys: seen-
+
+      - name: Check sites
+        run: python monitor.py
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+
+      - uses: actions/cache/save@v4
+        if: always() && hashFiles('seen.db') != ''
+        with:
+          path: seen.db
+          key: seen-${{ github.run_id }}
+
+      - name: Keepalive commit
+        if: github.event.schedule == '17 3 * * 1'
+        run: |
+          git config user.name "monitor-bot"
+          git config user.email "monitor-bot@users.noreply.github.com"
+          git commit --allow-empty -m "keepalive"
+          git push

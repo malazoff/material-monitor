@@ -1,0 +1,4 @@
+session_*.json
+.env
+seen.db
+__pycache__/

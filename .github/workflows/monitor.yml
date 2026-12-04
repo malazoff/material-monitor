@@ -2,7 +2,7 @@ name: monitor
 
 on:
   schedule:
-    - cron: "*/15 * * * *"   # every 15 min (UTC); GitHub may start runs a few minutes late
+    - cron: "7 */2 * * *"    # every 2 hours (UTC); GitHub may start runs a few minutes late
     - cron: "17 3 * * 1"     # weekly: also keeps the schedule alive (GitHub pauses it after 60 days without commits)
   workflow_dispatch:          # "Run workflow" button for manual tests
 
@@ -37,7 +37,7 @@ jobs:
           restore-keys: seen2-
 
       - name: Check sites
-        run: python monitor.py
+        run: python -u monitor.py   # -u: live log lines
         env:
           TG_TOKEN: ${{ secrets.ALAKRAA_TRADE_BOT }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
